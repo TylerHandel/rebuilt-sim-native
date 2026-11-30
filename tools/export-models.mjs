@@ -168,9 +168,26 @@ window.exportRobot = async (key) => {
     idx.forEach((i) => moving.add(i));
     poseOut[name] = { samples, nodes };
   }
+  // (the app poses a part moved by two inputs by adding each one's own move from the rest: a part
+  // anim moves by both some other way, the max of them (581's and 1114's slides were, by intakeDeploy
+  // and hopperDeploy, and were drawn out twice as far), is posed wrong. Checked at both their tops)
+  for (const [a, b] of [['intakeDeploy', 'hopperDeploy']]) {
+    const A = poseOut[a], B = poseOut[b];
+    if (!A || !B) continue;
+    const both = Object.keys(A.nodes).filter((k) => B.nodes[k]);
+    if (!both.length) continue;
+    restore();
+    const st = { ...st0, [a]: 1, [b]: 1 };
+    if (run(st, 0) !== true) continue;
+    for (const k of both) {
+      const i = all.findIndex((o) => o.name === k), p = pose(all[i]);
+      const sum = rest[i].map((r, j) => r + (A.nodes[k][N][j] - r) + (B.nodes[k][N][j] - r));
+      if (!same(p, sum)) errors.push(k + ': moved by ' + a + ' and ' + b + ' together not as the sum of each (anim must move it by one of them)');
+    }
+  }
   // inputs anim turns parts by: their Euler rates at 1 (one second's turn)
   const rateOut = {};
-  for (const name of ['intakeSpeed', 'flywheel', 'feeding', 'floorSpin', 'mech.intakeRollers', 'mech.floor', 'mech.belts.0', 'mech.belts.1', 'mech.vkick', 'mech.feed', 'mech.wheel', 'mech.feeder', 'mech.kicker', 'mech.roller', 'mech.belts', 'mech.wheels']) {
+  for (const name of ['intakeSpeed', 'intakeSpin', 'flywheel', 'feeding', 'floorSpin', 'mech.intakeRollers', 'mech.floor', 'mech.belts.0', 'mech.belts.1', 'mech.vkick', 'mech.feed', 'mech.wheel', 'mech.feeder', 'mech.kicker', 'mech.roller', 'mech.belts', 'mech.wheels']) {
     const st1 = withInput(name, 1);
     if (!st1) continue;
     // (at rest first: a mech input's rest is with mech there, at its rest)

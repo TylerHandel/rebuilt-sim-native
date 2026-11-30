@@ -256,6 +256,33 @@ impl Hopper {
         y
     }
 
+    /// js `touchPatches(e, out)`: where a held FUEL is pressed flat, for drawing it (the app's;
+    /// nothing here reads it): the other FUEL (from the last step) and the walls, floor and ceiling
+    /// it's up against, up to MAX_TOUCH patches [nx, ny, nz, w] in the robot's frame, and how many
+    pub fn touch_patches(&self, e: &Entry) -> ([f32; 16], usize) {
+        let s = &self.spec;
+        let p = e.p;
+        let (mut t, mut nt) = ([0.0f32; 16], 0usize);
+        for i in 0..e.n_touch { touch(&mut t, &mut nt, e.touch[4 * i] as f64, e.touch[4 * i + 1] as f64, e.touch[4 * i + 2] as f64, e.touch[4 * i + 3] as f64); }
+        if e.tr.is_some() { return (t, nt) }
+        let mut wall = |nx: f64, ny: f64, nz: f64, w: f64| { if w < R { touch(&mut t, &mut nt, nx, ny, nz, w.max(R * 0.7)); } };
+        let hw = self.hw_at(p[0]);
+        wall(0.0, 0.0, 1.0, hw - p[2]);
+        wall(0.0, 0.0, -1.0, hw + p[2]);
+        match s.round {
+            Some((rx, rr)) if p[0] < rx => {
+                let dx = p[0] - rx;
+                let d = { let h = m::hypot2(dx, p[2]); if h == 0.0 { 1.0 } else { h } };
+                wall(dx / d, 0.0, p[2] / d, rr - d);
+            }
+            _ => wall(-1.0, 0.0, 0.0, p[0] - s.x0),
+        }
+        wall(1.0, 0.0, 0.0, self.front.min(self.wall) - p[0]);
+        wall(0.0, -1.0, 0.0, p[1] - self.floor_at(p[0], p[2]));
+        wall(0.0, 1.0, 0.0, self.top_at(p[0], p[2]) - p[1]);
+        (t, nt)
+    }
+
     pub fn hw_at(&self, x: f64) -> f64 { match &self.spec.taper { Some((p, _, _)) => pwl(p, x), None => self.spec.hw } }
 
     fn abreast(&self, i: usize) -> bool {

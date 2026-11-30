@@ -75,11 +75,25 @@ impl MaterialExtension for Scratched {
 }
 pub type ScratchedMaterial = ExtendedMaterial<StandardMaterial, Scratched>;
 
+/// A squeezed FUEL, flattened where it's pressed (assets/shaders/fuel_dent.wesl, its prepass and
+/// shadows fuel_dent_prepass.wesl; js fuelSkin.js squashable): its patches in `dents`, four
+/// [nx, ny, nz, w] for each FUEL at 4 x its MeshTag (draw.rs). One material for all of them.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct FuelDent {
+    #[storage(103, read_only)]
+    pub dents: Handle<bevy::render::storage::ShaderBuffer>,
+}
+impl MaterialExtension for FuelDent {
+    fn vertex_shader() -> ShaderRef { "shaders/fuel_dent.wesl".into() }
+    fn prepass_vertex_shader() -> ShaderRef { "shaders/fuel_dent_prepass.wesl".into() }
+}
+pub type FuelDentMaterial = ExtendedMaterial<StandardMaterial, FuelDent>;
+
 pub struct MaterialsPlugin;
 
 impl Plugin for MaterialsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((MaterialPlugin::<BrushedMaterial>::default(), MaterialPlugin::<WornMaterial>::default(), MaterialPlugin::<FabricMaterial>::default(), MaterialPlugin::<ScratchedMaterial>::default()))
+        app.add_plugins((MaterialPlugin::<BrushedMaterial>::default(), MaterialPlugin::<WornMaterial>::default(), MaterialPlugin::<FabricMaterial>::default(), MaterialPlugin::<ScratchedMaterial>::default(), MaterialPlugin::<FuelDentMaterial>::default()))
             .init_resource::<Tuned>().init_resource::<FieldMats>()
             .add_systems(PostUpdate, tune);
     }

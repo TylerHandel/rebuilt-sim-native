@@ -338,6 +338,9 @@ impl Phys6328 {
     /// js `armTurn()`, `hoodTurn()`, `extNow()`
     pub fn arm_turn(&self) -> f64 { intake_rot(self.arm_deg) }
     pub fn hood_turn(&self) -> f64 { hood_rot(self.hood_deg) }
+    /// js `intakeSpin()`: the intake roller's speed about the robot's z (rad/s, its shaft's:
+    /// negative runs it inward), for drawing it
+    pub fn intake_spin(&self) -> f64 { self.p.drives.omega(self.t.roller) }
     pub fn ext_now(&self) -> f64 { slide_ext(self.arm_deg) }
     /// js `exitSpeed()`
     pub fn exit_speed(&self) -> f64 { exit_for(m::abs(self.p.drives.omega(self.t.drum)) * shooter::DRUM_R) }

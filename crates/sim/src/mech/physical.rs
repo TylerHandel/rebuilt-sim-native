@@ -292,6 +292,36 @@ impl Physical {
         self.path.step(dt, bodies, &mut self.drives, &mut self.surfaces, &j.near, Some(&j.owned), j.skip.as_ref());
         if let Some(s) = &mut self.shooter { s.step(dt, bodies, &mut self.drives, &mut self.surfaces, &j.sb, None, None); }
     }
+    /// js `_squash(near)`: the FUEL its mechanisms press, drawn flattened where they're pressed (the
+    /// app's; nothing here reads it): per FUEL (fuel.balls index), its patches [nx, ny, nz, w], the
+    /// normal (world) from the FUEL's center toward the contact and the patch's distance from it,
+    /// the four deepest. Its own dent is all of the squeeze against something hard, part of it
+    /// against a tread that gives (a roller's, the net's: half, about), its share against another
+    /// FUEL (the mechanism's dents: half each). From the last step's dents.
+    pub fn squash(&self, fuel: &Fuel) -> Vec<(usize, Vec<[f64; 4]>)> {
+        let mut out: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
+        let mechs = std::iter::once(&self.path).chain(self.shooter.iter());
+        for mech in mechs {
+            for c in &mech.dents {
+                let Some(b) = self.near.iter().copied().find(|&b| fuel.balls[b].body == c.ball) else { continue };
+                let tread = match c.wheel {
+                    Toucher::Wheel(i) => mech.wheels[i].tread,
+                    Toucher::Surface(i) => self.surfaces[i].tread,
+                    Toucher::Fuel => f64::INFINITY,
+                };
+                let d = (R * 0.6).min(if tread < f64::INFINITY { c.depth / 2.0 } else { c.depth });
+                // (about the least that shows, as the FIELD's: js/fuel.js DENT_F)
+                if !(d >= 0.0015) { continue }
+                let p = [-c.n[0], -c.n[1], -c.n[2], R - d - 0.001];
+                match out.iter_mut().find(|(x, _)| *x == b) { Some((_, v)) => v.push(p), None => out.push((b, vec![p])) }
+            }
+        }
+        for (_, v) in out.iter_mut() {
+            if v.len() > 4 { v.sort_by(|p, q| p[3].total_cmp(&q[3])); v.truncate(4); }
+        }
+        out
+    }
+
     /// js `mechFinish()` (the squash and wear are drawn only: the FUEL touched are marked)
     pub fn mech_finish(&mut self, fuel: &mut Fuel) {
         for &b in &self.near { fuel.balls[b].mech_touched = true; }

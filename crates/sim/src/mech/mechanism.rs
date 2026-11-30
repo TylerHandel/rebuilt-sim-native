@@ -816,7 +816,8 @@ pub enum Toucher { Wheel(usize), Surface(usize), Fuel }
 /// js mech.contacts' entries: the firmest of each wheel or surface and FUEL over the step
 #[derive(Clone, Copy, Debug)]
 pub struct Touch { pub wheel: Toucher, pub ball: RigidBodyHandle, pub depth: f64, pub force: f64, pub x: V3, pub n: V3, pub torque: f64 }
-/// js mech.dents' entries (its last sub-step's)
+/// js mech.dents' entries (its last sub-step's): against a wheel or a surface, or another FUEL
+/// (its own half of the squeeze)
 #[derive(Clone, Copy, Debug)]
 pub struct Dent { pub wheel: Toucher, pub ball: RigidBodyHandle, pub depth: f64, pub n: V3 }
 
@@ -1008,7 +1009,15 @@ impl Mechanism {
             self.solve(&mut cs, h, &fr, reaction.as_mut(), bodies, drives, &mut sts, fr.w);
             if n > 1 { for st in sts.iter_mut() { st.c = add(st.c, mul(st.v, h)); } }
             for ct in &cs {
-                if ct.st2.is_some() { continue }
+                // (FUEL pressed on FUEL: each dented half the squeeze, where they touch: n points
+                // from the second into the first, so each one's dent faces the other. Drawn only)
+                if let Some(s2) = ct.st2 {
+                    if k == n - 1 {
+                        self.dents.push(Dent { wheel: Toucher::Fuel, ball: sts[ct.st].b, depth: ct.depth / 2.0, n: ct.n });
+                        self.dents.push(Dent { wheel: Toucher::Fuel, ball: sts[s2].b, depth: ct.depth / 2.0, n: [-ct.n[0], -ct.n[1], -ct.n[2]] });
+                    }
+                    continue
+                }
                 let key = ct.who;
                 let ball = sts[ct.st].b;
                 let torque = -(ct.lam_n * ct.dn.lk + ct.fric.iter().fold(0.0, |s, f| s + f.lam * f.d.lk)) / h;

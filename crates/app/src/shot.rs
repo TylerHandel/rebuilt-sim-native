@@ -12,6 +12,8 @@
 //! REBUILT_SHOT_SIZE=<w>x<h> sizes the window (what a lower render resolution saves: DLSS's case).
 //! REBUILT_SHOT_CUT=1 cuts the alliance wall nearest the camera away (cutaway.rs).
 //! REBUILT_SHOT_EYE=<forward>,<up>,<right> looks at your robot from there (m, its frame; camera.rs).
+//! REBUILT_SHOT_UNTIL=compact waits on after that until the robot runs its intake's rollers while it
+//! feeds its shooter (6328 compacting).
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot, ScreenshotCaptured};
@@ -129,6 +131,13 @@ fn shoot(
     }
     if shot.frames < wait + 15 * flow.len() as u32 {
         return;
+    }
+    // REBUILT_SHOT_UNTIL=compact: then on until the robot the camera follows runs its intake's rollers
+    // while it feeds its shooter (6328's compaction), for up to 600 frames more
+    if std::env::var("REBUILT_SHOT_UNTIL").is_ok_and(|v| v == "compact") && shot.frames < wait + 15 * flow.len() as u32 + 600 {
+        let w = &game.0;
+        let r = w.mine().or(w.robots.first());
+        if !r.is_some_and(|r| r.out.feeding > 0.0 && r.out.intake_speed > 0.0) { return; }
     }
     shot.taken = true;
     commands

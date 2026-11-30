@@ -5,7 +5,13 @@ use bevy::prelude::*;
 use rapier3d::prelude::ColliderHandle;
 use sim::constants::Alliance;
 
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::MeshTag;
+use bevy::pbr::ExtendedMaterial;
+use bevy::render::storage::ShaderBuffer;
+
 use crate::field::collider_mesh;
+use crate::materials::{FuelDent, FuelDentMaterial};
 use crate::game::{Game, WorldGen};
 use crate::robot_model::{self, AssetDir, RobotModel};
 
@@ -13,22 +19,81 @@ pub struct DrawPlugin;
 
 impl Plugin for DrawPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup).add_systems(PostUpdate, (respawn, sync, hide_boxes).chain());
+        app.init_resource::<FieldDents>()
+            .add_systems(Startup, setup)
+            .add_systems(FixedUpdate, field_dents.after(crate::game::step))
+            .add_systems(PostUpdate, (respawn, sync, hide_boxes).chain());
     }
 }
 
-/// A FUEL's view: where it is, squashed as it bounces (its child, FuelSkin, turned as it's turned:
-/// the squash is along the hit's direction in the world, whatever way the FUEL's spun)
+/// A FUEL's view: where it is (its child, FuelSkin, turned as it's turned, and its MeshTag its
+/// index: where its dents are in the dent material's buffer); squeezed: drawn by the finer mesh and
+/// the dent material
 #[derive(Component)]
-struct FuelView { i: usize, skin: Entity, last_v: Option<Vec3>, s: f32, sv: f32, n: Vec3 }
+struct FuelView { i: usize, skin: Entity, squeezed: bool }
 #[derive(Component)]
 struct FuelSkin;
 
-/// FUEL foam rings fast and dies quickly when it's hit: how hard a hit squashes it (per m/s the
-/// hit changes its speed), its ring (Hz) and damping
-const SQUASH_KICK: f32 = 2.0;
-const SQUASH_HZ: f32 = 11.0;
-const SQUASH_DAMP: f32 = 0.35;
+/// js fuel.js DENT_F: a contact the physics pushed a FUEL with at least this (N) is drawn, the
+/// foam's dent there then 1.5 mm, about the least that shows
+const DENT_F: f32 = 11.0;
+
+/// js fuel.js foamDent: how far a FUEL's foam gives (m, at one contact) pushed with F (N): the plate
+/// test's curve (FUEL: F(x) = k0 xc (e^(x / xc) - 1) squeezed x between two plates), each of its two
+/// contacts denting half of x; the most drawn, 0.6 R
+fn foam_dent(f: f32) -> f32 {
+    use sim::constants::FUEL;
+    let (k0, xc, r) = (FUEL::springRate0 as f32, FUEL::stiffen as f32, FUEL::radius as f32);
+    if f > 0.0 { (r * 0.6).min(xc / 2.0 * (1.0 + f / (k0 * xc)).ln()) } else { 0.0 }
+}
+
+/// js fuel.js _contactDents: the FIELD's FUEL dented where the physics pushes on them (drawn only):
+/// per FUEL, its contacts pushed harder than DENT_F over a step, [nx, ny, nz, w] each (the world
+/// normal from its center toward the contact, the patch's distance from the center), the deepest
+/// four, gathered over the steps since it was last drawn (a bounce's one-step push is drawn for a
+/// frame); a sleeping one's stay as they were (it's at rest as it was pressed)
+#[derive(Resource, Default)]
+struct FieldDents { csq: Vec<Vec<[f32; 4]>>, shown: bool }
+
+fn add_dent(p: &mut Vec<[f32; 4]>, n: Vec3, d: f32) {
+    let w = sim::constants::FUEL::radius as f32 - d - 0.001;
+    if p.len() < 4 { p.push([n.x, n.y, n.z, w]); return }
+    let k = (0..4).fold(0, |k, j| if p[j][3] > p[k][3] { j } else { k });
+    if p[k][3] > w { p[k] = [n.x, n.y, n.z, w]; }
+}
+
+fn field_dents(game: Res<Game>, mut fd: ResMut<FieldDents>) {
+    let w = &game.0;
+    let n = w.fuel.balls.len();
+    if fd.csq.len() != n { fd.csq = vec![Vec::new(); n]; }
+    let ph = &w.physics;
+    // (moving: its contacts were solved this step; asleep, they're as they were; not in play, none)
+    let awake = |i: usize| ph.bodies.get(w.fuel.balls[i].body).is_some_and(|b| b.is_enabled() && !b.is_sleeping());
+    let gone = |i: usize| ph.bodies.get(w.fuel.balls[i].body).is_none_or(|b| !b.is_enabled());
+    if fd.shown {
+        for i in 0..n { if !fd.csq[i].is_empty() && (awake(i) || gone(i)) { fd.csq[i].clear(); } }
+        fd.shown = false;
+    }
+    let dt = sim::constants::PHYSICS_DT as f32;
+    // (each FUEL's collider -> its index)
+    let mut idx: std::collections::HashMap<ColliderHandle, usize> = std::collections::HashMap::with_capacity(n);
+    for (i, b) in w.fuel.balls.iter().enumerate() { idx.insert(b.col, i); }
+    for pair in ph.narrow_phase.contact_pairs() {
+        let a = idx.get(&pair.collider1).copied().filter(|&i| awake(i));
+        let b = idx.get(&pair.collider2).copied().filter(|&i| awake(i));
+        if a.is_none() && b.is_none() { continue }
+        // (each manifold (a face of the field's mesh, say): how hard it pushed over the step, along
+        // its normal, which points from collider1 toward collider2)
+        for mf in pair.solver_manifolds() {
+            let j: f32 = mf.points.iter().map(|p| p.data.impulse).sum();
+            if j / dt < DENT_F { continue }
+            let d = foam_dent(j / dt);
+            let nv = mf.data.normal;
+            if let Some(a) = a { add_dent(&mut fd.csq[a], nv, d); }
+            if let Some(b) = b { add_dent(&mut fd.csq[b], -nv, d); }
+        }
+    }
+}
 
 /// One of robot `.1`'s colliders, drawn (until its model is in)
 #[derive(Component)]
@@ -37,6 +102,9 @@ struct PartView(ColliderHandle, usize);
 #[derive(Resource)]
 struct Looks {
     fuel: (Handle<Mesh>, Handle<StandardMaterial>),
+    /// a squeezed FUEL's: a finer mesh (a dent of a few mm is lost between a coarse sphere's
+    /// vertices, 2 cm apart), the dent material and its buffer (4 patches a FUEL, by its index)
+    dent: (Handle<Mesh>, Handle<FuelDentMaterial>, Handle<ShaderBuffer>),
     blue: Handle<StandardMaterial>,
     red: Handle<StandardMaterial>,
     frame: Handle<StandardMaterial>,
@@ -44,15 +112,23 @@ struct Looks {
     part: Handle<StandardMaterial>,
 }
 
-fn setup(mut commands: Commands, game: Res<Game>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>, fonts: Res<crate::ui::Fonts>) {
+#[allow(clippy::too_many_arguments)]
+fn setup(mut commands: Commands, game: Res<Game>, mut meshes: ResMut<Assets<Mesh>>, mut mats: ResMut<Assets<StandardMaterial>>, mut dent_mats: ResMut<Assets<FuelDentMaterial>>, mut buffers: ResMut<Assets<ShaderBuffer>>, mut images: ResMut<Assets<Image>>, fonts: Res<crate::ui::Fonts>) {
     let r = game.0.data.fuel.body.radius;
     // (js fuelSkin.js fuelMaterial: the molded skin, vivid and only a little glossy)
     let skin = fuel_skin(&mut commands, &mut images, &fonts);
     let fuel_mat = mats.add(StandardMaterial {
         base_color_texture: Some(skin), perceptual_roughness: 0.55, reflectance: 0.4, clearcoat: 0.25, clearcoat_perceptual_roughness: 0.4, ..default()
     });
+    // (the dents: room for every FUEL's four, none to start: a plane beyond the ball)
+    let n = game.0.fuel.balls.len().max(1);
+    let dents = buffers.add(ShaderBuffer::new(vec![[0.0f32, 1.0, 0.0, 1.0]; 4 * n], RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD));
+    let base = mats.get(&fuel_mat).cloned().unwrap_or_default();
+    let dent_mat = dent_mats.add(ExtendedMaterial { base, extension: FuelDent { dents: dents.clone() } });
+    let fine = meshes.add(Sphere::new(r).mesh().uv(32, 24));
     let mut m = |c: Color, rough: f32| mats.add(StandardMaterial { base_color: c, perceptual_roughness: rough, ..default() });
     commands.insert_resource(Looks {
+        dent: (fine, dent_mat, dents),
         // (24 x 12: round at any distance it's seen from, and its ~500 drawn again into each
         // shadow cascade: the triangles count)
         fuel: (meshes.add(Sphere::new(r).mesh().uv(24, 12)), fuel_mat),
@@ -114,8 +190,8 @@ fn respawn(
     let w = &game.0;
     for e in fuel.iter().chain(parts.iter()).chain(models.iter()) { commands.entity(e).despawn(); }
     for i in 0..w.fuel.balls.len() {
-        let skin = commands.spawn((Mesh3d(looks.fuel.0.clone()), MeshMaterial3d(looks.fuel.1.clone()), Transform::default(), FuelSkin)).id();
-        commands.spawn((Transform::default(), Visibility::default(), FuelView { i, skin, last_v: None, s: 0.0, sv: 0.0, n: Vec3::Y })).add_child(skin);
+        let skin = commands.spawn((Mesh3d(looks.fuel.0.clone()), MeshMaterial3d(looks.fuel.1.clone()), Transform::default(), FuelSkin, MeshTag::new(i as u32))).id();
+        commands.spawn((Transform::default(), Visibility::default(), FuelView { i, skin, squeezed: false })).add_child(skin);
     }
     for (i, r) in w.robots.iter().enumerate() {
         robot_model::spawn(&mut commands, &assets, &dir, i, &r.key);
@@ -137,57 +213,98 @@ fn respawn(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync(
     game: Res<Game>,
-    time: Res<Time>,
+    looks: Res<Looks>,
+    mut field_dents: ResMut<FieldDents>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut commands: Commands,
     mut fuel: Query<(&mut FuelView, &mut Transform, &mut Visibility), (Without<PartView>, Without<FuelSkin>)>,
     mut skins: Query<&mut Transform, (With<FuelSkin>, Without<FuelView>, Without<PartView>)>,
     mut parts: Query<(&PartView, &mut Transform), (Without<FuelView>, Without<FuelSkin>)>,
+    mut last: Local<Vec<[f32; 16]>>,
 ) {
-    let dt = time.delta_secs();
     let w = &game.0;
+    let n = w.fuel.balls.len();
+    // what presses each FUEL (js fuel.js sync): a physical robot's mechanisms (its rollers, surfaces
+    // and the FUEL in its ball path on each other: Physical::squash), a generic robot's hopper (its
+    // walls and the other FUEL in it: Hopper::touch_patches) and, on the FIELD, what the physics
+    // pushed it with (field_dents); the deepest four, in world space ([nx, ny, nz, w])
+    let mut press: Vec<Vec<[f32; 4]>> = vec![Vec::new(); n];
     // (a generic robot's FUEL are in its hopper, in its frame, not bodies: drawn where it holds them)
     let mut held: std::collections::HashMap<usize, (Vec3, Quat)> = std::collections::HashMap::new();
     for r in &w.robots {
-        let (Some(g), Some(b)) = (&r.generic, w.physics.bodies.get(r.body)) else { continue };
+        let Some(b) = w.physics.bodies.get(r.body) else { continue };
         let (bt, bq) = (b.translation(), *b.rotation());
-        for e in &g.hopper.list { held.insert(e.b, (bt + bq * Vec3::new(e.p[0] as f32, e.p[1] as f32, e.p[2] as f32), bq)); }
+        if let Some(p) = &r.phys {
+            for (i, list) in p.physical().squash(&w.fuel) {
+                if i < n { press[i].extend(list.iter().map(|q| [q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32])); }
+            }
+        }
+        let Some(g) = &r.generic else { continue };
+        for e in &g.hopper.list {
+            held.insert(e.b, (bt + bq * Vec3::new(e.p[0] as f32, e.p[1] as f32, e.p[2] as f32), bq));
+            if e.b >= n { continue }
+            let (t, k) = g.hopper.touch_patches(e);
+            // (as the others: dents under 1.5 mm, about the least that shows, aren't drawn)
+            for j in (0..k).filter(|&j| sim::constants::FUEL::radius as f32 - t[4 * j + 3] >= 0.0015) {
+                let nv = bq * Vec3::new(t[4 * j], t[4 * j + 1], t[4 * j + 2]);
+                press[e.b].push([nv.x, nv.y, nv.z, t[4 * j + 3]]);
+            }
+        }
     }
+    if field_dents.csq.len() == n {
+        for (i, c) in field_dents.csq.iter().enumerate() { if !c.is_empty() && !held.contains_key(&i) { press[i].extend_from_slice(c); } }
+    }
+    field_dents.shown = true;
+    if last.len() != n { *last = vec![[0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0]; n]; }
+    let mut changed = false;
     for (mut f, mut t, mut v) in &mut fuel {
         let Ok(mut skin) = skins.get_mut(f.skin) else { continue };
-        if let Some(&(p, q)) = held.get(&f.i) {
+        let i = f.i;
+        let rot = if let Some(&(p, q)) = held.get(&i) {
             if *v != Visibility::Inherited { *v = Visibility::Inherited; }
             *t = Transform::from_translation(p);
             skin.rotation = q;
-            f.last_v = None;
-            continue;
+            Some(q)
+        } else if let Some(b) = w.fuel.balls.get(i).and_then(|b| w.physics.bodies.get(b.body)) {
+            let show = b.is_enabled() && b.translation().y > -1.0;
+            let want = if show { Visibility::Inherited } else { Visibility::Hidden };
+            if *v != want { *v = want; }
+            *t = Transform::from_translation(b.translation());
+            skin.rotation = *b.rotation();
+            show.then_some(*b.rotation())
+        } else { None };
+        // squeezed: the finer mesh and the dent material, its patches in its own frame
+        let mut list = if rot.is_some() && i < n { std::mem::take(&mut press[i]) } else { Vec::new() };
+        if list.len() > 4 { list.sort_by(|p, q| p[3].total_cmp(&q[3])); list.truncate(4); }
+        let squeezed = !list.is_empty();
+        if squeezed != f.squeezed {
+            f.squeezed = squeezed;
+            if squeezed {
+                commands.entity(f.skin).remove::<MeshMaterial3d<StandardMaterial>>().insert((Mesh3d(looks.dent.0.clone()), MeshMaterial3d(looks.dent.1.clone())));
+            } else {
+                commands.entity(f.skin).remove::<MeshMaterial3d<FuelDentMaterial>>().insert((Mesh3d(looks.fuel.0.clone()), MeshMaterial3d(looks.fuel.1.clone())));
+            }
         }
-        let Some(b) = w.fuel.balls.get(f.i).and_then(|b| w.physics.bodies.get(b.body)) else { continue };
-        let show = b.is_enabled() && b.translation().y > -1.0;
-        let want = if show { Visibility::Inherited } else { Visibility::Hidden };
-        if *v != want { *v = want; }
-        // the squash: a hit (its speed changed sharply since last frame) squashes it along the
-        // change, and it springs back, ringing a little
-        let vel = b.linvel();
-        if let Some(lv) = f.last_v {
-            let dv = vel - lv;
-            let hit = dv.length();
-            if hit > 1.2 { f.n = dv / hit; f.sv += SQUASH_KICK * hit; }
+        if squeezed && i < n {
+            let qi = rot.unwrap_or(Quat::IDENTITY).inverse();
+            let mut row = [0.0f32; 16];
+            for j in 0..4 {
+                let p = list.get(j).copied().unwrap_or([0.0, 1.0, 0.0, 1.0]);
+                let nv = if j < list.len() { qi * Vec3::new(p[0], p[1], p[2]) } else { Vec3::Y };
+                row[4 * j..4 * j + 4].copy_from_slice(&[nv.x, nv.y, nv.z, p[3]]);
+            }
+            if row != last[i] { last[i] = row; changed = true; }
         }
-        f.last_v = Some(vel);
-        let k = (std::f32::consts::TAU * SQUASH_HZ).powi(2);
-        let c = 2.0 * SQUASH_DAMP * std::f32::consts::TAU * SQUASH_HZ;
-        let mut left = dt.min(0.1);
-        while left > 0.0 {
-            let h = left.min(0.002);
-            f.sv += (-k * f.s - c * f.sv) * h;
-            f.s = (f.s + f.sv * h).clamp(-0.12, 0.25);
-            left -= h;
+    }
+    if changed {
+        if let Some(mut buf) = buffers.get_mut(&looks.dent.2) {
+            if let Some(dst) = buf.cast_slice_mut::<f32>() {
+                for (i, r) in last.iter().enumerate() { if 16 * i + 16 <= dst.len() { dst[16 * i..16 * i + 16].copy_from_slice(r); } }
+            }
         }
-        if f.s.abs() < 1e-4 && f.sv.abs() < 1e-3 { f.s = 0.0; f.sv = 0.0; }
-        let a = Quat::from_rotation_arc(Vec3::X, f.n);
-        *t = Transform { translation: b.translation(), rotation: a, scale: Vec3::new(1.0 - f.s, 1.0 + 0.5 * f.s, 1.0 + 0.5 * f.s) };
-        skin.rotation = a.inverse() * *b.rotation();
     }
     for (p, mut t) in &mut parts {
         let Some(c) = w.physics.colliders.get(p.0) else { continue };

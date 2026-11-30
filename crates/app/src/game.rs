@@ -149,7 +149,7 @@ impl Plugin for GamePlugin {
     }
 }
 
-fn step(mut game: ResMut<Game>, driver: Res<Driver>, setup: Option<Res<MatchSetup>>, mut st: ResMut<StepTime>) {
+pub(crate) fn step(mut game: ResMut<Game>, driver: Res<Driver>, setup: Option<Res<MatchSetup>>, mut st: ResMut<StepTime>) {
     let t = Instant::now();
     let w = &mut game.0;
     // (your command; in AUTO your routine's, unless you drive AUTO yourself or stand still)

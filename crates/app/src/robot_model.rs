@@ -260,7 +260,8 @@ fn animate(game: Res<Game>, time: Res<Time>, mut models: Query<(&mut RobotModel,
             Some(Phys::R8793(p)) => inputs.push(("armTurn", p.arm_turn() as f32)),
             Some(Phys::R1678(p)) => inputs.push(("armTurn", p.arm_turn() as f32)),
             Some(Phys::R341(p)) => { inputs.push(("armTurn", p.arm_turn() as f32)); inputs.push(("hoodTurn", p.hood_turn() as f32)); }
-            Some(Phys::R6328(p)) => { inputs.push(("armTurn", p.arm_turn() as f32)); inputs.push(("hoodTurn", p.hood_turn() as f32)); }
+            // (6328's intake roller as fast as its shaft turns: compacting too)
+            Some(Phys::R6328(p)) => { inputs.push(("armTurn", p.arm_turn() as f32)); inputs.push(("hoodTurn", p.hood_turn() as f32)); rates.push(("intakeSpin", p.intake_spin() as f32)); }
             Some(Phys::R581(p)) => { inputs.push(("floorTurn", p.floor_turn() as f32)); inputs.push(("hoodTurn", p.hood_turn() as f32)); }
             Some(Phys::R604(p)) => { inputs.push(("armTurn", p.arm_turn() as f32)); inputs.push(("hoodTurn", p.hood_turn() as f32)); inputs.push(("rotorTurn", p.rotor_turn().rem_euclid(std::f64::consts::TAU) as f32)); }
             Some(Phys::R4414(p)) => { inputs.push(("hoodTurn", p.hood_turn() as f32)); inputs.push(("rotorTurn", p.rotor_turn().rem_euclid(std::f64::consts::TAU) as f32)); }
@@ -405,6 +406,7 @@ fn overrides(a: &str, b: &str) -> bool {
         "armTurn" => b == "intakeDeploy",
         "hoodTurn" => b == "hoodDeg",
         "rotorTurn" => b == "rotorAngle",
+        "intakeSpin" => b == "intakeSpeed",
         "turretYaws.0" | "turretYaws.1" => b == "turretYaw",
         _ if a.starts_with("mech.") => matches!(b, "intakeDeploy" | "hopperDeploy" | "hoodDeg" | "intakeSpeed" | "flywheel" | "feeding" | "floorSpin"),
         _ => false,

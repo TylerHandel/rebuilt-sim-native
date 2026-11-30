@@ -448,6 +448,22 @@ full game.**
 Sound (Cheesy Arena audio fetched at runtime, never bundled), rumble, LEDs, venue, FUEL skins and
 squash, nets, spin blur, and graphics presets (render scale, shadows off, no MSAA).
 
+### FUEL squeezed, 581's and 1114's slides, 6328's roller (Nov 30)
+- FUEL are drawn flattened where the physics presses them, as the browser game draws them (js
+  fuel.js, fuelSkin.js squashable): up to four patches each, from a physical robot's mechanism dents
+  (`Physical::squash`; `Mechanism::dents` now has FUEL against FUEL, half the squeeze each), a generic
+  hopper's (`Hopper::touch_patches`) and the FIELD's contacts (draw.rs `field_dents`: each step's
+  manifolds pushed over 11 N, a 1.5 mm dent by the foam's curve, js `foamDent`). The squeezed ones
+  swap to a finer sphere and the dent material (materials.rs `FuelDent`, assets/shaders/fuel_dent.wesl
+  and its prepass, which shadows them flattened too), their patches in one storage buffer by MeshTag:
+  one draw for all of them; the rest stay round. It replaces the bounce squash (a scale along each hit,
+  springing back), which wasn't the physics'.
+- 581's and 1114's intakes were drawn out twice as far: their anim moved the slide by the max of
+  intakeDeploy and hopperDeploy, and the rig adds each input's move. Their anim follows intakeDeploy
+  alone now; export-models.mjs reports a part two inputs move other than as a sum.
+- 6328's intake roller turns as its shaft does (`Phys6328::intake_spin`, the rig's `intakeSpin` rate,
+  which takes over from intakeSpeed): compacting too.
+
 ### Atmosphere (graphics round 4)
 Settings > Atmosphere picks the venue (the arena, or an outdoor stadium), the time of day, the
 weather, the haze, and the film look; all of it is presentation only (no sim state).
