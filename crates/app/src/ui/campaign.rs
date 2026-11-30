@@ -8,7 +8,7 @@ use campaign::story;
 
 use super::{color, radius, read_nav, Face, Fonts, NavRepeat, Screen};
 use crate::campaign::{ratings, Campaign, Next, ROLES};
-use crate::game::{GameCmd, PendingSetup};
+use crate::game::GameCmd;
 use crate::settings::{Roster, Settings};
 
 pub struct PitsPlugin;
@@ -62,7 +62,6 @@ fn input(
     mut camp: Option<ResMut<Campaign>>,
     settings: Res<Settings>,
     mut cmds: MessageWriter<GameCmd>,
-    mut commands: Commands,
     mut next_screen: ResMut<NextState<Screen>>,
 ) {
     let Some(c) = camp.as_mut() else { next_screen.set(Screen::Menu); return };
@@ -87,11 +86,8 @@ fn input(
     let r = ratings();
     match act {
         Act::Play => {
-            let nx = p.next.clone().unwrap();
-            commands.insert_resource(PendingSetup(c.setup(&nx, &settings)));
-            c.playing = Some(nx);
-            c.lite = settings.camp_lite;
-            c.after = None;
+            // (the game sets the match up from the campaign when it reads the Start: game.rs start_setup)
+            c.play(p.next.clone().unwrap(), &settings);
             cmds.write(GameCmd::Start);
         }
         Act::Role(t) => {

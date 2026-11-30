@@ -14,6 +14,8 @@
 //! REBUILT_SHOT_EYE=<forward>,<up>,<right> looks at your robot from there (m, its frame; camera.rs).
 //! REBUILT_SHOT_UNTIL=compact waits on after that until the robot runs its intake's rollers while it
 //! feeds its shooter (6328 compacting).
+//! When it takes the screenshot it prints the robots on the field and, in a season, the match being
+//! played with its scheduled teams and how many of your qualification matches are recorded.
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot, ScreenshotCaptured};
@@ -140,6 +142,18 @@ fn shoot(
         if !r.is_some_and(|r| r.out.feeding > 0.0 && r.out.intake_speed > 0.0) { return; }
     }
     shot.taken = true;
+    // (who's on the field, and the season's matches you've played: a scripted run's check)
+    let w = &game.0;
+    eprintln!("shot: robots {:?}, you {:?}", w.robots.iter().map(|r| format!("{} {:?}", r.key, r.alliance)).collect::<Vec<_>>(), w.you);
+    if let Some(c) = camp.as_ref() {
+        let e = c.season.event();
+        let played = e.quals.iter().filter(|m| m.has(0) && m.result.is_some()).count();
+        eprintln!("shot: season at {}: playing {:?}, your quals played {} of {}", e.name, c.playing, played, e.quals.iter().filter(|m| m.has(0)).count());
+        if let Some(n) = c.playing.as_ref() {
+            let (r, b) = c.on_field(n, c.lite);
+            eprintln!("shot: scheduled red {:?} blue {:?}", r.iter().map(|&t| format!("{} {}", e.team(t).name, e.team(t).robot)).collect::<Vec<_>>(), b.iter().map(|&t| format!("{} {}", e.team(t).name, e.team(t).robot)).collect::<Vec<_>>());
+        }
+    }
     commands
         .spawn(Screenshot::primary_window())
         .observe(save_to_disk(shot.path.clone()))

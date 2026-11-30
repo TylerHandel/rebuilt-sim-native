@@ -16,7 +16,11 @@ pub fn ratings() -> &'static Ratings {
     R.get_or_init(|| Ratings::from_json(include_str!("../../../assets/ratings.json")))
 }
 
-fn save_path() -> Option<std::path::PathBuf> { crate::settings::path().map(|p| p.with_file_name("season.json")) }
+fn save_path() -> Option<std::path::PathBuf> {
+    // (the tests' seasons aren't saved over the player's)
+    if cfg!(test) { return None; }
+    crate::settings::path().map(|p| p.with_file_name("season.json"))
+}
 
 /// whether there's a saved season (without reading it)
 pub fn has_save() -> bool { save_path().is_some_and(|p| p.exists()) }
@@ -121,10 +125,18 @@ impl Campaign {
         }
     }
 
+    /// You're about to play this match (the pits' PLAY): the game's next Start sets it up
+    /// (game.rs start_setup), and its result comes back here (record)
+    pub fn play(&mut self, n: Next, s: &crate::settings::Settings) {
+        self.playing = Some(n);
+        self.lite = s.camp_lite;
+        self.after = None;
+    }
+
     /// Your match as the game plays it: you on your side, the AI teams with their robots, skills
     /// and strategies
     pub fn setup(&self, n: &Next, s: &crate::settings::Settings) -> MatchSetup {
-        let (red, blue) = self.on_field(n, s.camp_lite);
+        let (red, blue) = self.on_field(n, self.lite);
         let e = self.season.event();
         let mut entries = Vec::new();
         let mut you = None;
