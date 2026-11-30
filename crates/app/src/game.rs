@@ -88,9 +88,18 @@ impl MatchSetup {
 #[derive(Message, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GameCmd { Start, Restart, Resume, Pause, ToMenu, ToPits }
 
-/// A match set up elsewhere (Road to Einstein's), for the next Start
-#[derive(Resource)]
-pub struct PendingSetup(pub MatchSetup);
+/// The match a Start begins: Road to Einstein's match you're about to play (the pits set
+/// `Campaign::playing` before they ask for the Start), or else the one the settings ask for. (It's
+/// worked out here, from the campaign as it is when the Start is read, rather than handed over in a
+/// resource the pits insert: an inserted resource only lands at the schedule's next sync point, and
+/// the pits and this system aren't ordered, so a Start read in the same frame found nothing and
+/// began the settings' match: a practice match with only you on the field.)
+pub fn start_setup(camp: Option<&crate::campaign::Campaign>, s: &Settings) -> MatchSetup {
+    match camp.and_then(|c| c.playing.as_ref().map(|n| c.setup(n, s))) {
+        Some(m) => m,
+        None => MatchSetup::from_settings(s),
+    }
+}
 
 /// The field and its FUEL, and the robots of `setup` (none behind the menus)
 pub fn new_world(setup: Option<&MatchSetup>) -> World {
@@ -254,14 +263,13 @@ fn keys(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, screen: Res<Stat
 }
 
 /// js main.js startMatch / onResume / onMenu
-fn commands(
+pub fn commands(
     mut cmds: MessageReader<GameCmd>,
     mut commands: Commands,
     mut game: ResMut<Game>,
     mut world_gen: ResMut<WorldGen>,
     settings: Res<Settings>,
     setup: Option<Res<MatchSetup>>,
-    pending: Option<Res<PendingSetup>>,
     mut camp: Option<ResMut<crate::campaign::Campaign>>,
     mut next: ResMut<NextState<Screen>>,
     mut driver: ResMut<Driver>,
@@ -269,12 +277,10 @@ fn commands(
     for c in cmds.read() {
         match c {
             GameCmd::Start | GameCmd::Restart => {
-                let m = match (&setup, c, &pending) {
-                    (Some(s), GameCmd::Restart, _) => (**s).clone(),
-                    (_, GameCmd::Start, Some(p)) => p.0.clone(),
-                    _ => MatchSetup::from_settings(&settings),
+                let m = match (&setup, c) {
+                    (Some(s), GameCmd::Restart) => (**s).clone(),
+                    _ => start_setup(camp.as_deref(), &settings),
                 };
-                commands.remove_resource::<PendingSetup>();
                 game.0 = new_world(Some(&m));
                 commands.insert_resource(m);
                 world_gen.0 += 1;
@@ -309,4 +315,104 @@ fn in_match(game: Res<Game>, screen: Res<State<Screen>>, mut m: ResMut<InMatch>,
     let on = matches!(s, Screen::Playing | Screen::Paused) && !game.0.match_.over();
     if m.0 != on { m.0 = on; }
     if s == Screen::Playing && game.0.match_.over() { next.set(Screen::Results); }
+}
+
+#[cfg(test)]
+mod tests {
+    //! A Road to Einstein match started the way the pits start it (the campaign told what you're
+    //! playing and a Start asked for in the same frame) is the campaign's match, not the settings'
+    //! practice; the other modes still start their own; the result goes back into the season.
+    use super::*;
+    use crate::campaign::{Campaign, Next};
+    use bevy::ecs::schedule::ScheduleBuildSettings;
+    use bevy::state::app::StatesPlugin;
+    use campaign::season::{Difficulty, Length};
+
+    /// the pits' PLAY (ui/campaign.rs input), once
+    fn press_play(mut camp: ResMut<Campaign>, settings: Res<Settings>, mut cmds: MessageWriter<GameCmd>, mut done: Local<bool>) {
+        if *done { return }
+        *done = true;
+        let n = camp.next();
+        camp.play(n, &settings);
+        cmds.write(GameCmd::Start);
+    }
+
+    /// The game's commands system in an app, with Update's sync points left out (so nothing the
+    /// systems queue lands before the next frame) and `pits` run first in the frame
+    fn app(settings: Settings, camp: Option<Campaign>, pits: bool) -> App {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin))
+            .init_state::<Screen>()
+            .add_message::<GameCmd>()
+            .insert_resource(settings)
+            .insert_resource(Game(new_world(None)))
+            .init_resource::<WorldGen>()
+            .init_resource::<Driver>();
+        app.edit_schedule(Update, |s| { s.set_build_settings(ScheduleBuildSettings { auto_insert_apply_deferred: false, ..default() }); });
+        if let Some(c) = camp { app.insert_resource(c); }
+        if pits { app.add_systems(Update, (press_play, commands).chain()); } else { app.add_systems(Update, commands); }
+        app
+    }
+
+    fn keys(w: &World) -> Vec<(String, Alliance)> { w.robots.iter().map(|r| (r.key.clone(), r.alliance)).collect() }
+
+    #[test]
+    fn a_campaign_match_has_its_scheduled_teams() {
+        for lite in [false, true] {
+            let settings = Settings { camp_lite: lite, ..Settings::default() };
+            assert_eq!(settings.mode, "practice");
+            let mut app = app(settings.clone(), Some(Campaign::new(7, Difficulty::Standard, Length::Short, "Test Team", "2910")), true);
+            app.update();
+            app.update();
+            let camp = app.world().resource::<Campaign>();
+            let Some(Next::Qual(i)) = camp.playing.clone() else { panic!("not playing a qualification match: {:?}", camp.playing) };
+            let e = camp.season.event();
+            let (red, blue) = camp.on_field(&Next::Qual(i), lite);
+            let want: Vec<(String, Alliance)> = red.iter().map(|&t| (e.team(t).robot.clone(), Alliance::Red)).chain(blue.iter().map(|&t| (e.team(t).robot.clone(), Alliance::Blue))).collect();
+            let w = &app.world().resource::<Game>().0;
+            assert_eq!(keys(w), want, "the robots on the field");
+            assert_eq!(w.robots.len(), if lite { 2 } else { 6 });
+            // (you drive yours, on your side; the others are AI teams at their skills)
+            let you = w.you.expect("you're in the match");
+            let mine = red.iter().chain(blue.iter()).position(|&t| t == 0).unwrap();
+            assert_eq!(you, mine);
+            assert_eq!(w.match_.player, if red.contains(&0) { Alliance::Red } else { Alliance::Blue });
+            let m = app.world().resource::<MatchSetup>();
+            for (k, (_, _, _, u)) in m.entries.iter().enumerate() {
+                if k == you { assert_eq!(u.driver, "you"); } else { assert!(["scorer", "defense", "hybrid"].contains(&u.driver.as_str()), "{}", u.driver); }
+            }
+            assert_eq!(*app.world().resource::<State<Screen>>().get(), Screen::Playing);
+
+            // the match over and on to the pits: its result in the season
+            app.world_mut().resource_mut::<Game>().0.match_.go(sim::game_match::Phase::Done);
+            app.world_mut().write_message(GameCmd::ToPits);
+            app.update();
+            app.update();
+            let camp = app.world().resource::<Campaign>();
+            assert!(camp.playing.is_none());
+            assert!(camp.season.event().quals[i].result.is_some(), "the match recorded");
+            assert!(camp.after.is_some(), "the coach's word on it");
+            assert_eq!(*app.world().resource::<State<Screen>>().get(), Screen::Pits);
+            assert!(app.world().resource::<Game>().0.robots.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_other_modes_start_their_own_matches() {
+        let start = |s: Settings, camp: Option<Campaign>| {
+            let mut app = app(s, camp, false);
+            app.world_mut().write_message(GameCmd::Start);
+            app.update();
+            app.update();
+            keys(&app.world().resource::<Game>().0)
+        };
+        let practice = Settings::default();
+        assert_eq!(start(practice.clone(), None), vec![("2910".to_string(), Alliance::Blue)]);
+        // (a season you've left for the menu doesn't take over a practice match)
+        assert_eq!(start(practice.clone(), Some(Campaign::new(7, Difficulty::Standard, Length::Short, "Test Team", "1678"))).len(), 1);
+        let one = Settings { mode: "1v1".into(), ..Settings::default() };
+        assert_eq!(start(one, None), vec![("2910".to_string(), Alliance::Blue), ("4414".to_string(), Alliance::Red)]);
+        let three = Settings { mode: "3v3".into(), ..Settings::default() };
+        assert_eq!(start(three, None).len(), 6);
+    }
 }
